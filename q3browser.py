@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QTableView, QHeaderView, QPushButton, QLineEdit, QTextEdit,
     QTabWidget, QSplitter, QStatusBar, QToolBar, QMenu, QMenuBar,
     QDialog, QFormLayout, QDialogButtonBox, QLabel,
-    QSpinBox, QMessageBox, QFileDialog, QCheckBox,
+    QSpinBox, QMessageBox, QFileDialog, QCheckBox, QInputDialog,
     QProgressBar, QToolButton, QAbstractItemView,
     QStyle, QStyledItemDelegate
 )
@@ -54,6 +54,7 @@ SETTINGS_FILE = os.path.join(os.path.expanduser("~"), ".config", "q3browser.ini"
 
 GAMETYPE_NAMES = {
     0: "FFA", 1: "Duel", 2: "Single", 3: "TDM", 4: "CTF",
+    5: "CA",  # OSP Clan Arena
 }
 
 # ── UDP / Protokoll ──────────────────────────────────────────
@@ -345,12 +346,15 @@ class ScanWorker(QObject):
     finished = pyqtSignal(int)                 # (generation)
 
     def __init__(self, master_host: str, master_port: int, generation: int,
-                 parent=None):
+                 favorites: Optional[list[str]] = None, parent=None):
         super().__init__(parent)
         self.master_host = master_host
         self.master_port = master_port
         self.generation = generation
         self._aborted = False
+        # Manuell hinzugefuegte Favoriten werden immer mitgescannt,
+        # auch wenn sie nicht in der Master-Liste stehen (z.B. LAN-Server).
+        self.favorites = list(favorites or [])
 
     def abort(self):
         self._aborted = True
@@ -360,6 +364,23 @@ class ScanWorker(QObject):
         self._aborted = False
         gen = self.generation
         servers = query_master(self.master_host, self.master_port)
+
+        # Favoriten zuerst einsortieren (auch wenn der Master sie nicht listet).
+        # So tauchen z.B. LAN-Server sofort in der Liste auf.
+        fav_entries: list[tuple[str, int]] = []
+        for fav in self.favorites:
+            try:
+                ip, port = fav.rsplit(":", 1)
+                port = int(port)
+            except ValueError:
+                continue
+            entry = (ip.strip(), port)
+            if ip.strip() and entry not in fav_entries:
+                fav_entries.append(entry)
+        if fav_entries:
+            seen = set(fav_entries)
+            servers = fav_entries + [s for s in servers if s not in seen]
+
         if self._aborted or not servers:
             self.finished.emit(gen)
             return
@@ -436,14 +457,14 @@ class ScanCoordinator(QObject):
         # aber weiterhin am Laufen – dürfen nicht zerstört werden).
         self._retiring: list[tuple[ScanWorker, QThread]] = []
 
-    def start(self):
+    def start(self, favorites: Optional[list[str]] = None):
         self.abort()
         self._prune()
         self._generation += 1
         gen = self._generation
 
         thread = QThread(self)
-        worker = ScanWorker(self.master_host, self.master_port, gen)
+        worker = ScanWorker(self.master_host, self.master_port, gen, favorites)
         worker.moveToThread(thread)
 
         thread.started.connect(worker.run)
@@ -923,6 +944,11 @@ class MainWindow(QMainWindow):
         self.btn_connect.clicked.connect(self._connect_to_server)
         tb.addWidget(self.btn_connect)
 
+        self.btn_add_server = QPushButton("＋ Server")
+        self.btn_add_server.setToolTip("Server manuell hinzufügen (ip:port)")
+        self.btn_add_server.clicked.connect(self._add_server_manual)
+        tb.addWidget(self.btn_add_server)
+
         tb.addSeparator()
 
         self.filter_input = QLineEdit()
@@ -1036,7 +1062,7 @@ class MainWindow(QMainWindow):
         self.sb.showMessage("Frage Master-Server ab...")
         self.sb_progress.setValue(0)
         self.sb_progress.setVisible(True)
-        self._coord.start()
+        self._coord.start(sorted(self.server_model.get_favorites()))
 
     def _on_server_updated(self, se: ServerEntry):
         self.server_model.upsert(se)
@@ -1081,6 +1107,32 @@ class MainWindow(QMainWindow):
             return None
         src_idx = self.filter_model.mapToSource(indexes[0])
         return src_idx.row()
+
+    def _add_server_manual(self):
+        text, ok = QInputDialog.getText(
+            self, "Server hinzufügen",
+            "Adresse im Format ip:port:",
+            QLineEdit.EchoMode.Normal,
+            "192.168.2.173:27960")
+        if not ok:
+            return
+        text = text.strip()
+        try:
+            host, port = text.rsplit(":", 1)
+            port = int(port)
+            if not host.strip() or not (1 <= port <= 65535):
+                raise ValueError
+        except ValueError:
+            QMessageBox.warning(
+                self, "Ungültige Adresse",
+                "Bitte im Format ip:port eingeben, z. B.\n"
+                "192.168.2.173:27960")
+            return
+        key = f"{host.strip()}:{port}"
+        if not self.server_model.is_favorite(key):
+            self.server_model.toggle_favorite(key)
+        self._s.setValue("favorites", list(self.server_model.get_favorites()))
+        self.start_scan()
 
     def _connect_to_server(self):
         idx = self._selected_source_index()
