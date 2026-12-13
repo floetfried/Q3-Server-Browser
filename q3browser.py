@@ -1082,8 +1082,25 @@ class MainWindow(QMainWindow):
         self._tray.setToolTip("Q3 Server Browser")
 
         menu = QMenu(self)
+        self._tray_menu = menu
+        menu.aboutToShow.connect(self._rebuild_tray_menu)
+        self._tray.setContextMenu(menu)
+
+        self._tray.activated.connect(self._on_tray_activated)
+        self._tray.show()
+
+    def _rebuild_tray_menu(self):
+        """Baut das Tray-Menü bei jedem Öffnen komplett neu auf.
+
+        Dadurch können sich Einträge nicht ansammeln (z.B. doppelte
+        Favoriten nach mehrfachem Öffnen des Menüs).
+        """
+        menu = self._tray_menu
+        if menu is None:
+            return
+        menu.clear()
         self._fav_menu = menu.addMenu("Favoriten")
-        self._fav_menu.aboutToShow.connect(self._populate_favorites_menu)
+        self._populate_favorites_menu()
         menu.addSeparator()
         act_show = menu.addAction("Fenster anzeigen")
         act_show.triggered.connect(self._show_window)
@@ -1092,11 +1109,6 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         act_quit = menu.addAction("Beenden")
         act_quit.triggered.connect(self._quit_from_tray)
-        self._tray_menu = menu
-        self._tray.setContextMenu(menu)
-
-        self._tray.activated.connect(self._on_tray_activated)
-        self._tray.show()
 
     def _show_window(self):
         self.showNormal()
@@ -1119,6 +1131,7 @@ class MainWindow(QMainWindow):
                 label = se.hostname
                 if se.mapname:
                     label += f"  ({se.mapname})"
+                label += f"  —  {key}"
             action = self._fav_menu.addAction(label)
             action.setToolTip(key)
             action.triggered.connect(
