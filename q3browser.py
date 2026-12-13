@@ -906,6 +906,8 @@ class MainWindow(QMainWindow):
         self.sel_model = self.tableView.selectionModel()
         self.sel_model.selectionChanged.connect(self._on_selection_changed)
         self.tableView.clicked.connect(self._on_table_clicked)
+        self.tableView.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tableView.customContextMenuRequested.connect(self._on_table_context_menu)
 
         # Tray-Icon
         self._really_quit = False
@@ -1000,6 +1002,7 @@ class MainWindow(QMainWindow):
 
         # Unterer Bereich: Spieler + RCON
         bottom = QTabWidget()
+        self.bottom_tabs = bottom
 
         # Tab Spieler
         self.playerTable = QTableView()
@@ -1043,7 +1046,7 @@ class MainWindow(QMainWindow):
             quick_row.addWidget(btn)
         rcon_layout.addLayout(quick_row)
 
-        bottom.addTab(rcon_widget, "RCON")
+        self.rcon_tab_index = bottom.addTab(rcon_widget, "RCON")
 
         splitter.addWidget(bottom)
         splitter.setStretchFactor(0, 3)
@@ -1148,14 +1151,56 @@ class MainWindow(QMainWindow):
         if index.column() != 0:
             return
         src_idx = self.filter_model.mapToSource(index)
+        self._toggle_favorite_at(src_idx.row())
+
+    def _toggle_favorite_at(self, row: int):
+        se = self.server_model.get(row)
+        if not se:
+            return
+        self.server_model.toggle_favorite(f"{se.ip}:{se.port}")
+        top_left = self.server_model.index(row, 0)
+        self.server_model.dataChanged.emit(top_left, top_left)
+        self._s.setValue("favorites", list(self.server_model.get_favorites()))
+
+    def _build_server_context_menu(self, se: ServerEntry):
+        key = f"{se.ip}:{se.port}"
+        menu = QMenu(self)
+        act_connect = menu.addAction("▶ Verbinden")
+        act_rcon = menu.addAction("RCON öffnen")
+        menu.addSeparator()
+        if self.server_model.is_favorite(key):
+            act_fav = menu.addAction("★ Aus Favoriten entfernen")
+        else:
+            act_fav = menu.addAction("☆ Zu Favoriten hinzufügen")
+        menu.addSeparator()
+        act_copy = menu.addAction("Adresse kopieren")
+        return menu, act_connect, act_rcon, act_fav, act_copy
+
+    def _on_table_context_menu(self, pos):
+        index = self.tableView.indexAt(pos)
+        if not index.isValid():
+            return
+        self.tableView.selectRow(index.row())
+        src_idx = self.filter_model.mapToSource(index)
         se = self.server_model.get(src_idx.row())
         if not se:
             return
-        key = f"{se.ip}:{se.port}"
-        self.server_model.toggle_favorite(key)
-        top_left = self.server_model.index(src_idx.row(), 0)
-        self.server_model.dataChanged.emit(top_left, top_left)
-        self._s.setValue("favorites", list(self.server_model.get_favorites()))
+
+        menu, act_connect, act_rcon, act_fav, act_copy = \
+            self._build_server_context_menu(se)
+        chosen = menu.exec(self.tableView.viewport().mapToGlobal(pos))
+        if chosen is act_connect:
+            self._connect_to_server()
+        elif chosen is act_rcon:
+            self._open_rcon_tab()
+        elif chosen is act_fav:
+            self._toggle_favorite_at(src_idx.row())
+        elif chosen is act_copy:
+            QApplication.clipboard().setText(f"{se.ip}:{se.port}")
+
+    def _open_rcon_tab(self):
+        self.bottom_tabs.setCurrentIndex(self.rcon_tab_index)
+        self.rcon_input.setFocus()
 
     def _selected_source_index(self) -> Optional[int]:
         indexes = self.tableView.selectionModel().selectedRows()
