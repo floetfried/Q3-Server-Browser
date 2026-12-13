@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QDialog, QFormLayout, QDialogButtonBox, QLabel,
     QSpinBox, QMessageBox, QFileDialog, QCheckBox, QInputDialog,
     QProgressBar, QToolButton, QAbstractItemView,
-    QStyle, QStyledItemDelegate
+    QStyle, QStyledItemDelegate, QSystemTrayIcon
 )
 from PyQt6.QtCore import (
     Qt, QAbstractTableModel, QModelIndex, QThread,
@@ -51,6 +51,7 @@ SCAN_ABORT_TIMEOUT_MS = 5000
 APP_NAME = "Q3 Server Browser"
 ORG_NAME = "q3browser"
 SETTINGS_FILE = os.path.join(os.path.expanduser("~"), ".config", "q3browser.ini")
+ICON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "q3icon.png")
 
 GAMETYPE_NAMES = {
     0: "FFA", 1: "Duel", 2: "Single", 3: "TDM", 4: "CTF",
@@ -906,6 +907,13 @@ class MainWindow(QMainWindow):
         self.sel_model.selectionChanged.connect(self._on_selection_changed)
         self.tableView.clicked.connect(self._on_table_clicked)
 
+        # Tray-Icon
+        self._really_quit = False
+        self._tray_notice_shown = False
+        self._tray: Optional[QSystemTrayIcon] = None
+        self._tray_menu: Optional[QMenu] = None
+        self._setup_tray()
+
         QTimer.singleShot(500, self.start_scan)
 
     # ── UI ────────────────────────────────────────────────────
@@ -915,7 +923,7 @@ class MainWindow(QMainWindow):
         file_menu = mb.addMenu("&Datei")
         act_quit = QAction("Beenden", self)
         act_quit.setShortcut(QKeySequence.StandardKey.Quit)
-        act_quit.triggered.connect(self.close)
+        act_quit.triggered.connect(self._quit_from_tray)
         file_menu.addAction(act_quit)
 
         set_menu = mb.addMenu("&Einstellungen")
@@ -1052,6 +1060,51 @@ class MainWindow(QMainWindow):
         self.sb_label = QLabel("")
         self.sb.addPermanentWidget(self.sb_label)
 
+    # ── Tray ─────────────────────────────────────────────────
+
+    def _setup_tray(self):
+        icon = QIcon(ICON_FILE) if os.path.isfile(ICON_FILE) else \
+            self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        self.setWindowIcon(icon)
+
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray = None
+            return
+
+        self._tray = QSystemTrayIcon(icon, self)
+        self._tray.setToolTip("Q3 Server Browser")
+
+        menu = QMenu(self)
+        act_show = menu.addAction("Fenster anzeigen")
+        act_show.triggered.connect(self._show_window)
+        act_refresh = menu.addAction("Aktualisieren")
+        act_refresh.triggered.connect(self.start_scan)
+        menu.addSeparator()
+        act_quit = menu.addAction("Beenden")
+        act_quit.triggered.connect(self._quit_from_tray)
+        self._tray_menu = menu
+        self._tray.setContextMenu(menu)
+
+        self._tray.activated.connect(self._on_tray_activated)
+        self._tray.show()
+
+    def _show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger,
+                      QSystemTrayIcon.ActivationReason.DoubleClick):
+            if self.isVisible() and not self.isMinimized():
+                self.hide()
+            else:
+                self._show_window()
+
+    def _quit_from_tray(self):
+        self._really_quit = True
+        self.close()
+
     # ── Aktionen ──────────────────────────────────────────────
 
     def start_scan(self):
@@ -1075,7 +1128,10 @@ class MainWindow(QMainWindow):
     def _on_scan_done(self):
         self.btn_refresh.setEnabled(True)
         self.sb_progress.setVisible(False)
-        self.sb.showMessage(f"{len(self.server_model)} Server gefunden", 5000)
+        count = len(self.server_model)
+        self.sb.showMessage(f"{count} Server gefunden", 5000)
+        if self._tray is not None:
+            self._tray.setToolTip(f"Q3 Server Browser – {count} Server")
 
     def _on_selection_changed(self):
         idx = self._selected_source_index()
@@ -1264,7 +1320,21 @@ class MainWindow(QMainWindow):
         self._s.setValue("refresh_interval",
                          str(self._refresh_timer.interval() // 1000
                              if self._refresh_timer.isActive() else 0))
+
+        # Schließen = in den Tray minimieren (Beenden über das Tray-Menü)
+        if not self._really_quit and self._tray is not None:
+            event.ignore()
+            self.hide()
+            if not self._tray_notice_shown:
+                self._tray.showMessage(
+                    "Q3 Server Browser",
+                    "Läuft weiter im Hintergrund. Beenden über das Tray-Menü.")
+                self._tray_notice_shown = True
+            return
+
         self._coord.shutdown()
+        if self._tray is not None:
+            self._tray.hide()
         super().closeEvent(event)
 
 

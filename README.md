@@ -12,6 +12,7 @@ No dependencies beyond Python 3 and PyQt6 — no web stack, no Electron.
 - **Player list** — displays scores, pings, and names with Q3 color codes (^0–^9)
 - **Favorites** — click the star to mark/unmark; favorites float to the top when sorting
 - **Manual servers** — add any server by `ip:port` via the "＋ Server" button; favorites are always scanned, so LAN servers appear even if the master does not list them
+- **Tray icon** — closing the window minimizes to the system tray; the tray menu offers show, refresh and quit
 - **Text filter** — real-time filtering by server name or map
 - **Hide empty servers** — toggle to hide servers with 0 players
 - **RCON** — full RCON tab with command input and quick-buttons (status, kick, ban, map, say)
@@ -45,4 +46,5 @@ Open **Settings (Ctrl+P)** to set:
 ## Project structure
 
 - `q3browser.py` — single-file application
+- `q3icon.png` — application / tray icon
 - `requirements.txt` — `PyQt6>=6.5`
