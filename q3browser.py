@@ -631,6 +631,9 @@ class ServerTableModel(QAbstractTableModel):
             return self._data[row]
         return None
 
+    def get_by_key(self, key: str) -> Optional[ServerEntry]:
+        return self._key.get(key)
+
     def clear(self):
         self.beginResetModel()
         self._data.clear()
@@ -914,6 +917,7 @@ class MainWindow(QMainWindow):
         self._tray_notice_shown = False
         self._tray: Optional[QSystemTrayIcon] = None
         self._tray_menu: Optional[QMenu] = None
+        self._fav_menu: Optional[QMenu] = None
         self._setup_tray()
 
         QTimer.singleShot(500, self.start_scan)
@@ -1078,6 +1082,9 @@ class MainWindow(QMainWindow):
         self._tray.setToolTip("Q3 Server Browser")
 
         menu = QMenu(self)
+        self._fav_menu = menu.addMenu("Favoriten")
+        self._fav_menu.aboutToShow.connect(self._populate_favorites_menu)
+        menu.addSeparator()
         act_show = menu.addAction("Fenster anzeigen")
         act_show.triggered.connect(self._show_window)
         act_refresh = menu.addAction("Aktualisieren")
@@ -1095,6 +1102,39 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    def _populate_favorites_menu(self):
+        if self._fav_menu is None:
+            return
+        self._fav_menu.clear()
+        favorites = sorted(self.server_model.get_favorites())
+        if not favorites:
+            action = self._fav_menu.addAction("Keine Favoriten")
+            action.setEnabled(False)
+            return
+        for key in favorites:
+            se = self.server_model.get_by_key(key)
+            label = key
+            if se and se.hostname:
+                label = se.hostname
+                if se.mapname:
+                    label += f"  ({se.mapname})"
+            action = self._fav_menu.addAction(label)
+            action.setToolTip(key)
+            action.triggered.connect(
+                lambda checked=False, k=key: self._connect_favorite(k))
+
+    def _connect_favorite(self, key: str):
+        host, _, port_text = key.rpartition(":")
+        try:
+            port = int(port_text)
+        except ValueError:
+            return
+        se = self.server_model.get_by_key(key)
+        label = se.hostname if se and se.hostname else key
+        if self._tray is not None:
+            self._tray.showMessage("Verbinde...", f"{label}\n{host}:{port}")
+        self._launch_connect(host, port)
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger,
@@ -1242,7 +1282,9 @@ class MainWindow(QMainWindow):
         se = self.server_model.get(idx)
         if not se:
             return
+        self._launch_connect(se.ip, se.port)
 
+    def _launch_connect(self, ip: str, port: int):
         exe = self._s.value("exe_path", "").strip()
         use_proton = self._s.value("proton", "false") == "true"
 
@@ -1264,7 +1306,7 @@ class MainWindow(QMainWindow):
                    "--no-runtime", "--no-bwrap", exe]
             if args:
                 cmd.extend(args.split())
-            cmd.extend(["+connect", f"{se.ip}:{se.port}"])
+            cmd.extend(["+connect", f"{ip}:{port}"])
         else:
             if not exe:
                 QMessageBox.information(self, "Kein Pfad",
@@ -1285,7 +1327,7 @@ class MainWindow(QMainWindow):
             cmd = [exe]
             if args:
                 cmd.extend(args.split())
-            cmd.extend(["+connect", f"{se.ip}:{se.port}"])
+            cmd.extend(["+connect", f"{ip}:{port}"])
         try:
             subprocess.Popen(cmd)
         except Exception as e:
