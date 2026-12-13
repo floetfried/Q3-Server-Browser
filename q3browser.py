@@ -21,7 +21,8 @@ from PyQt6.QtWidgets import (
     QDialog, QFormLayout, QDialogButtonBox, QLabel,
     QSpinBox, QMessageBox, QFileDialog, QCheckBox, QInputDialog,
     QProgressBar, QToolButton, QAbstractItemView,
-    QStyle, QStyledItemDelegate, QSystemTrayIcon
+    QStyle, QStyledItemDelegate, QSystemTrayIcon,
+    QListWidget, QListWidgetItem
 )
 from PyQt6.QtCore import (
     Qt, QAbstractTableModel, QModelIndex, QThread,
@@ -865,6 +866,86 @@ class SettingsDialog(QDialog):
         self.accept()
 
 
+class FavoritesDialog(QDialog):
+    """Verwaltung der Favoriten – auch fuer offline Server."""
+
+    def __init__(self, favorites: list[str],
+                 known: dict[str, ServerEntry],
+                 reachable: Optional[set[str]], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Favoriten verwalten")
+        self.resize(640, 400)
+        self._reachable = reachable
+        self.removed: list[str] = []
+
+        layout = QVBoxLayout(self)
+        info = QLabel(self)
+        if reachable is None:
+            info.setText("Noch kein Scan abgeschlossen – Erreichbarkeit unbekannt.")
+        else:
+            info.setText("Nicht erreichbare Favoriten sind rot markiert.")
+        layout.addWidget(info)
+
+        self.list = QListWidget(self)
+        self.list.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection)
+        layout.addWidget(self.list)
+
+        for key in favorites:
+            se = known.get(key)
+            if se and se.hostname:
+                label = se.hostname
+                if se.mapname:
+                    label += f"  ({se.mapname})"
+                label += f"  —  {key}"
+            else:
+                label = key
+            unknown = reachable is not None and key not in reachable
+            if unknown:
+                label += "   (nicht erreichbar)"
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            if unknown:
+                item.setForeground(QBrush(QColor("#f44336")))
+            self.list.addItem(item)
+
+        buttons = QHBoxLayout()
+        btn_remove = QPushButton("Entfernen")
+        btn_remove.clicked.connect(self._remove_selected)
+        buttons.addWidget(btn_remove)
+        btn_offline = QPushButton("Nicht erreichbare entfernen")
+        btn_offline.setEnabled(reachable is not None)
+        btn_offline.clicked.connect(self._remove_offline)
+        buttons.addWidget(btn_offline)
+        buttons.addStretch(1)
+        btn_close = QPushButton("Schließen")
+        btn_close.clicked.connect(self.accept)
+        buttons.addWidget(btn_close)
+        layout.addLayout(buttons)
+
+    def _take_row(self, row: int):
+        item = self.list.item(row)
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if key not in self.removed:
+            self.removed.append(key)
+        self.list.takeItem(row)
+
+    def _remove_selected(self):
+        rows = sorted((self.list.row(item) for item in self.list.selectedItems()),
+                      reverse=True)
+        for row in rows:
+            self._take_row(row)
+
+    def _remove_offline(self):
+        if self._reachable is None:
+            return
+        for row in range(self.list.count() - 1, -1, -1):
+            item = self.list.item(row)
+            key = item.data(Qt.ItemDataRole.UserRole)
+            if key not in self._reachable:
+                self._take_row(row)
+
+
 # ── Hauptfenster ──────────────────────────────────────────────
 
 class MainWindow(QMainWindow):
@@ -880,6 +961,11 @@ class MainWindow(QMainWindow):
         self.filter_model = ServerFilterModel()
         self.filter_model.setSourceModel(self.server_model)
         self.player_model = PlayerTableModel()
+
+        # Server-Cache: bleibt über Scans hinweg erhalten (Favoriten-Labels)
+        self._known: dict[str, ServerEntry] = {}
+        self._scan_seen: set[str] = set()
+        self._last_seen: Optional[set[str]] = None
 
         # UI aufbauen
         self._build_menu()
@@ -937,6 +1023,10 @@ class MainWindow(QMainWindow):
         act_set.setShortcut(QKeySequence("Ctrl+P"))
         act_set.triggered.connect(self._open_settings)
         set_menu.addAction(act_set)
+        set_menu.addSeparator()
+        act_fav_manage = QAction("Favoriten verwalten…", self)
+        act_fav_manage.triggered.connect(self._manage_favorites)
+        set_menu.addAction(act_fav_manage)
 
         view_menu = mb.addMenu("&Ansicht")
         self.act_hide_empty = QAction("Leere Server ausblenden", self, checkable=True)
@@ -1101,6 +1191,8 @@ class MainWindow(QMainWindow):
         menu.clear()
         self._fav_menu = menu.addMenu("Favoriten")
         self._populate_favorites_menu()
+        act_manage = menu.addAction("Favoriten verwalten…")
+        act_manage.triggered.connect(self._manage_favorites)
         menu.addSeparator()
         act_show = menu.addAction("Fenster anzeigen")
         act_show.triggered.connect(self._show_window)
@@ -1125,7 +1217,7 @@ class MainWindow(QMainWindow):
             action.setEnabled(False)
             return
         for key in favorites:
-            se = self.server_model.get_by_key(key)
+            se = self.server_model.get_by_key(key) or self._known.get(key)
             label = key
             if se and se.hostname:
                 label = se.hostname
@@ -1137,13 +1229,33 @@ class MainWindow(QMainWindow):
             action.triggered.connect(
                 lambda checked=False, k=key: self._connect_favorite(k))
 
+    def _manage_favorites(self):
+        favorites = sorted(self.server_model.get_favorites())
+        if not favorites:
+            QMessageBox.information(self, "Favoriten",
+                                    "Es sind keine Favoriten gesetzt.")
+            return
+        dialog = FavoritesDialog(favorites, self._known, self._last_seen)
+        dialog.setWindowIcon(self.windowIcon())
+        dialog.exec()
+        if not dialog.removed:
+            return
+        remaining = set(self.server_model.get_favorites()) - set(dialog.removed)
+        self.server_model.set_favorites(remaining)
+        self._s.setValue("favorites", list(remaining))
+        if self.server_model.rowCount():
+            self.server_model.dataChanged.emit(
+                self.server_model.index(0, 0),
+                self.server_model.index(self.server_model.rowCount() - 1, 0))
+        self.sb.showMessage(f"{len(dialog.removed)} Favorit(en) entfernt", 4000)
+
     def _connect_favorite(self, key: str):
         host, _, port_text = key.rpartition(":")
         try:
             port = int(port_text)
         except ValueError:
             return
-        se = self.server_model.get_by_key(key)
+        se = self.server_model.get_by_key(key) or self._known.get(key)
         label = se.hostname if se and se.hostname else key
         if self._tray is not None:
             self._tray.showMessage("Verbinde...", f"{label}\n{host}:{port}")
@@ -1165,6 +1277,7 @@ class MainWindow(QMainWindow):
 
     def start_scan(self):
         self._coord.abort()
+        self._scan_seen = set()
         self.server_model.clear()
         self.player_model.set_players([])
         self.btn_refresh.setEnabled(False)
@@ -1174,6 +1287,9 @@ class MainWindow(QMainWindow):
         self._coord.start(sorted(self.server_model.get_favorites()))
 
     def _on_server_updated(self, se: ServerEntry):
+        key = f"{se.ip}:{se.port}"
+        self._known[key] = se
+        self._scan_seen.add(key)
         self.server_model.upsert(se)
 
     def _on_progress(self, done: int, total: int):
@@ -1182,6 +1298,7 @@ class MainWindow(QMainWindow):
         self.sb.showMessage(f"Server abgefragt: {done}/{total}")
 
     def _on_scan_done(self):
+        self._last_seen = set(self._scan_seen)
         self.btn_refresh.setEnabled(True)
         self.sb_progress.setVisible(False)
         count = len(self.server_model)

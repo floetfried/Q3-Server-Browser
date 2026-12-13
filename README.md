@@ -11,6 +11,7 @@ No dependencies beyond Python 3 and PyQt6 — no web stack, no Electron.
 - **Server list** — sortable table with name, gametype, map, players, ping, address
 - **Player list** — displays scores, pings, and names with Q3 color codes (^0–^9)
 - **Favorites** — click the star to mark/unmark; favorites float to the top when sorting
+- **Favorites management** — "Favoriten verwalten…" in the tray and settings menu; also removes offline favorites in bulk
 - **Manual servers** — add any server by `ip:port` via the "＋ Server" button; favorites are always scanned, so LAN servers appear even if the master does not list them
 - **Tray icon** — closing the window minimizes to the system tray; the tray menu offers a favorites submenu (one-click join), show, refresh and quit
 - **Right-click menu** — connect, open RCON, toggle favorite or copy the address of a server
